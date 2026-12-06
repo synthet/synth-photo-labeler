@@ -1,4 +1,4 @@
-# image-scoring-labeling-hub (dev / MVP)
+# @synthet/synth-photo-labeling-hub (dev / MVP)
 
 Minimal **Hetzner-style labeling broker** for local development and early integration. It stores batch manifests and annotations in SQLite; preview images remain remote URLs (no object storage yet).
 
