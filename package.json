@@ -1,5 +1,5 @@
 {
-  "name": "image-scoring-labeler",
+  "name": "@synthet/synth-photo-labeler",
   "version": "1.0.0",
   "homepage": "https://synthet.github.io",
   "main": "expo-router/entry",
