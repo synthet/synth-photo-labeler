@@ -1,17 +1,17 @@
 # Synth Photo Labeler
 
-Offline-first mobile app for Vexlum human labeling (React Native + Expo + SQLite).
+Offline-first mobile app for Synth Photo human labeling (React Native + Expo + SQLite).
 
 ## Architecture
 
-This repo implements the **mobile labeler** described in the Vexlum human-labeling architecture:
+This repo implements the **mobile labeler** described in the Synth Photo human-labeling architecture:
 
 - Download/lease task batches from the Hetzner labeling hub
 - Cache preview assets on device
 - Persist every annotation to SQLite before advancing the UI
 - Upload results asynchronously via a sync outbox
 
-Shared API/schema authority stays in `image-scoring-backend`. See [docs/LABELING_API.md](./docs/LABELING_API.md).
+Shared API/schema authority stays in [`synth-photo-engine`](https://github.com/synthet/synth-photo-engine). See [docs/LABELING_API.md](./docs/LABELING_API.md).
 
 HTML review tool adoption (box quality, presence, detector compare, burst culling) is tracked in [docs/HTML_REVIEW_TOOLS_ADOPTION_PLAN.md](./docs/HTML_REVIEW_TOOLS_ADOPTION_PLAN.md).
 
@@ -44,7 +44,7 @@ Point the app Settings to `http://localhost:8787` with token `dev-mobile-token`,
 Not yet implemented (follow-on):
 
 - Production Hetzner deploy (PostgreSQL + object storage)
-- Local task builder / sync agent in `image-scoring-backend`
+- Local task builder / sync agent in `synth-photo-engine`
 
 ## Development
 
