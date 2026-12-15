@@ -2,14 +2,14 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { uploadAnnotations } from '@/api/labelingHubClient';
 import {
-  listPendingOutbox,
   markOutboxFailed,
   markOutboxSynced,
+  takeOutboxPage,
 } from '@/db/repository';
 import type { AnnotationEvent } from '@/types/labeling';
 
 export async function flushAnnotationOutbox(db: SQLiteDatabase): Promise<number> {
-  const pending = await listPendingOutbox(db);
+  const pending = await takeOutboxPage(db);
   if (pending.length === 0) {
     return 0;
   }
@@ -19,15 +19,8 @@ export async function flushAnnotationOutbox(db: SQLiteDatabase): Promise<number>
   const batchIds: string[] = [];
 
   for (const item of pending) {
-    if (item.attempts >= 8) {
-      continue;
-    }
     batch.push(JSON.parse(item.payloadJson) as AnnotationEvent);
     batchIds.push(item.id);
-  }
-
-  if (batch.length === 0) {
-    return 0;
   }
 
   try {

@@ -5,6 +5,7 @@ import { cors } from 'hono/cors';
 import { requireMachineAuth, requireMobileAuth, type HubBindings } from './auth.js';
 import {
   leaseTasks,
+  listAnnotationsAfter,
   listAnnotationsSince,
   listBatches,
   openDb,
@@ -81,6 +82,14 @@ machine.post('/batches', async (c) => {
 });
 
 machine.get('/annotations', (c) => {
+  const afterSeq = c.req.query('after_seq');
+  if (afterSeq !== undefined) {
+    const limit = c.req.query('limit') ?? '500';
+    if (![afterSeq, limit].every((v) => /^\d{1,15}$/.test(v))) {
+      return c.json({ error: 'after_seq and limit must be whole numbers' }, 400);
+    }
+    return c.json(listAnnotationsAfter(Number(afterSeq), Math.min(Math.max(Number(limit), 1), 500)));
+  }
   const since = c.req.query('since') ?? null;
   const annotations = listAnnotationsSince(since);
   const cursor =

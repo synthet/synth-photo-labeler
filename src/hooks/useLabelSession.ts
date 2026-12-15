@@ -6,7 +6,6 @@ import { APP_VERSION } from '@/config/env';
 import {
   getBatchConfig,
   getNextPendingTask,
-  markTaskStatus,
   saveAnnotation,
   undoLastAnnotation,
 } from '@/db/repository';
@@ -150,7 +149,6 @@ export function useLabelSession(batchId: string): {
       };
 
       await saveAnnotation(db, event, batchId);
-      await markTaskStatus(db, task.id, batchId, answer.skipped ? 'skipped' : 'completed');
       await loadNext();
     },
     [batchId, db, loadNext, task],
@@ -188,7 +186,7 @@ export function useLabelSession(batchId: string): {
   }, [persistAnnotation]);
 
   const undo = useCallback(async () => {
-    const restored = await undoLastAnnotation(db, batchId);
+    const restored = await undoLastAnnotation(db, batchId, Crypto.randomUUID());
     if (restored) {
       await hydrateTask(restored, { fromUndo: true });
       undoUsedRef.current = true;

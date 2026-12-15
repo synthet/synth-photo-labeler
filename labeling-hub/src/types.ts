@@ -66,6 +66,15 @@ export interface AnnotationEvent {
   client: { deviceId: string; appVersion: string };
   interaction: Record<string, unknown>;
   createdAt: string;
+  /** The event this one replaces. With `answer.retracted`, it withdraws that event. */
+  supersedesAnnotationId?: string;
+}
+
+/** An event as exported to the sync agent, stamped by the hub on arrival. */
+export interface ReceivedAnnotation extends AnnotationEvent {
+  seq: number;
+  /** Absent for events stored before the hub recorded arrivals. */
+  receivedAt?: string;
 }
 
 export interface LeaseResponse {
