@@ -165,33 +165,82 @@ export async function markTaskStatus(
   }
 }
 
-export async function saveAnnotation(
+let lastTransaction: Promise<unknown> = Promise.resolve();
+
+/** The app shares one connection, so transactions wait for each other instead of nesting. */
+function inTransaction<T>(db: SQLiteDatabase, work: () => Promise<T>): Promise<T> {
+  const run = lastTransaction.then(async () => {
+    let result!: T;
+    await db.withTransactionAsync(async () => {
+      result = await work();
+    });
+    return result;
+  });
+  lastTransaction = run.catch(() => undefined);
+  return run;
+}
+
+async function enqueue(
   db: SQLiteDatabase,
+  kind: 'annotation' | 'retraction',
   event: AnnotationEvent,
-  batchId: string,
 ): Promise<void> {
   await db.runAsync(
-    `INSERT INTO annotations (id, task_id, batch_id, payload_json, sync_state, created_at)
-     VALUES (?, ?, ?, ?, 'pending', ?)`,
-    [event.annotationId, event.taskId, batchId, JSON.stringify(event), event.createdAt],
-  );
-  await db.runAsync(
     `INSERT INTO sync_outbox (id, kind, payload_json, sync_state, created_at)
-     VALUES (?, 'annotation', ?, 'pending', ?)`,
-    [event.annotationId, JSON.stringify(event), event.createdAt],
+     VALUES (?, ?, ?, 'pending', ?)`,
+    [event.annotationId, kind, JSON.stringify(event), event.createdAt],
   );
 }
 
+/** Stores the answer, queues its upload and closes the task, or does none of them. */
+export async function saveAnnotation(
+  db: SQLiteDatabase,
+  answer: AnnotationEvent,
+  batchId: string,
+): Promise<void> {
+  await inTransaction(db, async () => {
+    const undone = await db.getFirstAsync<{ id: string }>(
+      `SELECT id FROM sync_outbox
+       WHERE kind = 'retraction' AND json_extract(payload_json, '$.taskId') = ?
+       ORDER BY rowid DESC LIMIT 1`,
+      [answer.taskId],
+    );
+    const event = undone ? { ...answer, supersedesAnnotationId: undone.id } : answer;
+    await db.runAsync(
+      `INSERT INTO annotations (id, task_id, batch_id, payload_json, sync_state, created_at)
+       VALUES (?, ?, ?, ?, 'pending', ?)`,
+      [event.annotationId, event.taskId, batchId, JSON.stringify(event), event.createdAt],
+    );
+    await enqueue(db, 'annotation', event);
+    await markTaskStatus(db, event.taskId, batchId, event.answer.skipped ? 'skipped' : 'completed');
+  });
+}
+
+/** `retractionId` names the withdrawal sent when the answer may already be on the hub. */
 export async function undoLastAnnotation(
   db: SQLiteDatabase,
   batchId: string,
+  retractionId: string,
 ): Promise<LabelTask | null> {
-  const last = await db.getFirstAsync<{ id: string; task_id: string; payload_json: string }>(
-    `SELECT a.id, a.task_id, t.payload_json
+  return inTransaction(db, () => undoLast(db, batchId, retractionId));
+}
+
+async function undoLast(
+  db: SQLiteDatabase,
+  batchId: string,
+  retractionId: string,
+): Promise<LabelTask | null> {
+  const last = await db.getFirstAsync<{
+    id: string;
+    task_id: string;
+    payload_json: string;
+    event_json: string;
+  }>(
+    `SELECT a.id, a.task_id, t.payload_json, a.payload_json AS event_json
      FROM annotations a
      JOIN tasks t ON t.id = a.task_id
      WHERE a.batch_id = ?
-     ORDER BY a.created_at DESC LIMIT 1`,
+     ORDER BY a.rowid DESC LIMIT 1`,
     [batchId],
   );
   if (!last) {
@@ -199,7 +248,21 @@ export async function undoLastAnnotation(
   }
 
   await db.runAsync('DELETE FROM annotations WHERE id = ?', [last.id]);
-  await db.runAsync('DELETE FROM sync_outbox WHERE id = ?', [last.id]);
+  const unsent = await db.runAsync(
+    "DELETE FROM sync_outbox WHERE id = ? AND attempts = 0 AND sync_state = 'pending'",
+    [last.id],
+  );
+  if (unsent.changes === 0) {
+    const event = JSON.parse(last.event_json) as AnnotationEvent;
+    await enqueue(db, 'retraction', {
+      ...event,
+      annotationId: retractionId,
+      answer: { retracted: true },
+      interaction: { durationMs: 0, undoUsed: true },
+      createdAt: new Date().toISOString(),
+      supersedesAnnotationId: last.id,
+    });
+  }
   await db.runAsync("UPDATE tasks SET status = 'pending' WHERE id = ?", [last.task_id]);
 
   const row = await db.getFirstAsync<{ count: number }>(
@@ -214,21 +277,27 @@ export async function undoLastAnnotation(
   return JSON.parse(last.payload_json) as LabelTask;
 }
 
-export async function listPendingOutbox(
+/**
+ * Picks the next events to upload and counts the attempt before anything is sent, so an undo
+ * can tell an answer that never left the phone from one the hub may have. Events that failed
+ * before wait behind newer ones, and are never given up on.
+ */
+export async function takeOutboxPage(
   db: SQLiteDatabase,
   limit = 50,
-): Promise<{ id: string; payloadJson: string; attempts: number }[]> {
-  const rows = await db.getAllAsync<{ id: string; payload_json: string; attempts: number }>(
-    `SELECT id, payload_json, attempts FROM sync_outbox
-     WHERE sync_state = 'pending' OR sync_state = 'failed'
-     ORDER BY created_at ASC LIMIT ?`,
-    [limit],
-  );
-  return rows.map((r) => ({
-    id: r.id,
-    payloadJson: r.payload_json,
-    attempts: r.attempts,
-  }));
+): Promise<{ id: string; payloadJson: string }[]> {
+  return inTransaction(db, async () => {
+    const rows = await db.getAllAsync<{ id: string; payload_json: string }>(
+      `SELECT id, payload_json FROM sync_outbox
+       WHERE sync_state IN ('pending', 'failed')
+       ORDER BY attempts, rowid LIMIT ?`,
+      [limit],
+    );
+    for (const row of rows) {
+      await db.runAsync('UPDATE sync_outbox SET attempts = attempts + 1 WHERE id = ?', [row.id]);
+    }
+    return rows.map((r) => ({ id: r.id, payloadJson: r.payload_json }));
+  });
 }
 
 export async function markOutboxSynced(db: SQLiteDatabase, id: string): Promise<void> {
@@ -242,7 +311,7 @@ export async function markOutboxFailed(
   error: string,
 ): Promise<void> {
   await db.runAsync(
-    `UPDATE sync_outbox SET sync_state = 'failed', attempts = attempts + 1, last_error = ? WHERE id = ?`,
+    `UPDATE sync_outbox SET sync_state = 'failed', last_error = ? WHERE id = ? AND sync_state != 'synced'`,
     [error, id],
   );
 }

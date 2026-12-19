@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-import type { AnnotationEvent, LabelBatch, LabelTask } from './types.js';
+import type { AnnotationEvent, LabelBatch, LabelTask, ReceivedAnnotation } from './types.js';
 
 let db: Database.Database | null = null;
 
@@ -38,6 +38,19 @@ export function openDb(dbPath: string): Database.Database {
       payload_json TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE INDEX IF NOT EXISTS idx_annotations_task ON annotations(task_id);
+
+    -- Order of arrival. Phones upload offline work late, so their clocks can't order a pull.
+    CREATE TABLE IF NOT EXISTS arrivals (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      annotation_id TEXT NOT NULL UNIQUE,
+      received_at TEXT
+    );
+    INSERT INTO arrivals (annotation_id)
+      SELECT id FROM annotations
+      WHERE id NOT IN (SELECT annotation_id FROM arrivals)
+      ORDER BY rowid;
 
     CREATE TABLE IF NOT EXISTS sync_cursors (
       id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -170,7 +183,24 @@ export function storeAnnotations(events: AnnotationEvent[]): { inserted: number;
     `INSERT OR IGNORE INTO annotations (id, task_id, batch_id, payload_json, created_at)
      VALUES (@id, @task_id, @batch_id, @payload_json, @created_at)`,
   );
-  const completeTask = database.prepare(`UPDATE tasks SET state = 'COMPLETED' WHERE id = ?`);
+  const recordArrival = database.prepare(
+    `INSERT INTO arrivals (annotation_id, received_at) VALUES (?, ?)`,
+  );
+  // A task is done while it has an answer that no later event replaced or withdrew.
+  const updateTask = database.prepare(
+    `UPDATE tasks SET state = CASE WHEN EXISTS (
+       SELECT 1 FROM annotations a
+       WHERE a.task_id = tasks.id
+         AND json_extract(a.payload_json, '$.answer.retracted') IS NOT 1
+         AND NOT EXISTS (
+           SELECT 1 FROM annotations s
+           WHERE s.task_id = a.task_id
+             AND json_extract(s.payload_json, '$.supersedesAnnotationId') = a.id
+         )
+     ) THEN 'COMPLETED' ELSE 'LEASED' END
+     WHERE id = ?`,
+  );
+  const receivedAt = new Date().toISOString();
 
   let inserted = 0;
   let duplicate = 0;
@@ -190,7 +220,8 @@ export function storeAnnotations(events: AnnotationEvent[]): { inserted: number;
       });
       if (result.changes > 0) {
         inserted += 1;
-        completeTask.run(event.taskId);
+        recordArrival.run(event.annotationId, receivedAt);
+        updateTask.run(event.taskId);
       } else {
         duplicate += 1;
       }
@@ -201,6 +232,28 @@ export function storeAnnotations(events: AnnotationEvent[]): { inserted: number;
   return { inserted, duplicate };
 }
 
+export function listAnnotationsAfter(
+  afterSeq: number,
+  limit: number,
+): { annotations: ReceivedAnnotation[]; next_seq: number } {
+  const rows = getDb()
+    .prepare(
+      `SELECT r.seq, r.received_at, a.payload_json
+       FROM arrivals r JOIN annotations a ON a.id = r.annotation_id
+       WHERE r.seq > ? ORDER BY r.seq LIMIT ?`,
+    )
+    .all(afterSeq, limit) as Array<{ seq: number; received_at: string | null; payload_json: string }>;
+  return {
+    annotations: rows.map((r) => ({
+      ...(JSON.parse(r.payload_json) as AnnotationEvent),
+      seq: r.seq,
+      receivedAt: r.received_at ?? undefined,
+    })),
+    next_seq: rows.at(-1)?.seq ?? afterSeq,
+  };
+}
+
+/** Skips late offline uploads, because it filters on the phone's clock. Use `listAnnotationsAfter`. */
 export function listAnnotationsSince(since: string | null): AnnotationEvent[] {
   const database = getDb();
   const rows = since

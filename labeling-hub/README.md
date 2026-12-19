@@ -50,9 +50,15 @@ curl -sS -X POST http://localhost:8787/v1/machine/batches \
 ```
 
 ```bash
-curl -sS "http://localhost:8787/v1/machine/annotations?since=2026-01-01T00:00:00.000Z" \
+curl -sS "http://localhost:8787/v1/machine/annotations?after_seq=0&limit=500" \
   -H "Authorization: Bearer dev-machine-token"
 ```
+
+Pass the returned `next_seq` as the next `after_seq`. See [LABELING_API.md](../docs/LABELING_API.md).
+
+## Tests
+
+`npm test` covers the hub's storage and the phone's answer and upload queries.
 
 ## Production notes (Hetzner)
 

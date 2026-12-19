@@ -101,6 +101,8 @@ export interface AnnotationAnswer {
   rating?: number;
   orderedImageIds?: string[];
   skipped?: boolean;
+  /** Withdraws the event named in `supersedesAnnotationId`. */
+  retracted?: boolean;
   cannotJudge?: boolean;
   /** Burst culling: reviewer marked this frame as best-in-burst. */
   isBest?: boolean;
@@ -135,6 +137,8 @@ export interface AnnotationEvent {
   };
   interaction: AnnotationInteraction;
   createdAt: string;
+  /** The uploaded event this one replaces or withdraws. */
+  supersedesAnnotationId?: string;
 }
 
 export interface LeaseResponse {
