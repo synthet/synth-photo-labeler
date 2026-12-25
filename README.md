@@ -1,3 +1,5 @@
+<img src="assets/icon-256.png" width="96" height="96" alt="Synth Photo Labeler icon">
+
 # Synth Photo Labeler
 
 Offline-first mobile app for Synth Photo human labeling (React Native + Expo + SQLite).
